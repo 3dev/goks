@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/3dev/goks/internal/crypt"
+	"github.com/3dev/goks/v2/internal/crypt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

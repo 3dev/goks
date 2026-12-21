@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/3dev/goks"
+	"github.com/3dev/goks/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )

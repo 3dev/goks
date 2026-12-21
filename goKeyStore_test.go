@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/3dev/goks/internal/crypt"
-	"github.com/3dev/goks/internal/file"
+	"github.com/3dev/goks/v2/internal/crypt"
+	"github.com/3dev/goks/v2/internal/file"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

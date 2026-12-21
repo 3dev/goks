@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/3dev/goks/internal/crypt"
+	"github.com/3dev/goks/v2/internal/crypt"
 )
 
 const (

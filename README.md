@@ -23,11 +23,11 @@ A secure, single-file keystore library and command-line tool for Go.
 ### Install
 
 ```sh
-go get github.com/3dev/goks
+go get github.com/3dev/goks/v2
 ```
 
 ```go
-import "github.com/3dev/goks"
+import "github.com/3dev/goks/v2"
 ```
 
 ### Example

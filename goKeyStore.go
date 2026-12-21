@@ -20,8 +20,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/3dev/goks/internal/crypt"
-	"github.com/3dev/goks/internal/file"
+	"github.com/3dev/goks/v2/internal/crypt"
+	"github.com/3dev/goks/v2/internal/file"
 )
 
 const (

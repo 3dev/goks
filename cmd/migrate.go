@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/3dev/goks"
+	"github.com/3dev/goks/v2"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )
