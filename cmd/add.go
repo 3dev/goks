@@ -1,81 +1,68 @@
 package main
 
 import (
-	"github.com/3dev/goks"
+	"errors"
+	"fmt"
+	"os"
+
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
-	"os"
-	"path/filepath"
-	"strings"
 )
 
 func buildAddCommand(rootCmd *cobra.Command) {
-
 	var passkey string
 	var filename string
 	var key string
 	var value string
+	var fromFile string
 
-	var addCmd = &cobra.Command{
+	addCmd := &cobra.Command{
 		Use:   "add",
 		Short: "add a new entry into the go keystore file",
-		Long:  "add a new entry into go keystore file",
-		Run: func(cmd *cobra.Command, args []string) {
-
-			ext := filepath.Ext(filename)
-
-			// If there's no extension, add ".gks"
-			if ext == "" {
-				filename += ".goks"
+		Long:  "add a new entry into the go keystore file using --value or --from-file",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			hasValue := cmd.Flags().Changed("value")
+			hasFile := cmd.Flags().Changed("from-file")
+			if hasValue == hasFile {
+				return errors.New("specify exactly one of --value or --from-file")
 			}
 
-			ks, err := goks.Open(filename, passkey)
+			var payload []byte
+			if hasFile {
+				var err error
+				payload, err = os.ReadFile(fromFile)
+				if err != nil {
+					return fmt.Errorf("error reading file (%s): %w", fromFile, err)
+				}
+			} else {
+				payload = []byte(value)
+			}
+
+			ks, err := openKeyStore(cmd, filename, passkey)
 			if err != nil {
-				color.Red("error opening go keystore file (%s): %v", filename, err)
-				return
+				return fmt.Errorf("error opening go keystore file (%s): %w", filename, err)
 			}
 			defer ks.Close()
 
-			tokens := strings.Split(value, "=")
-			if len(tokens) == 2 {
-				if "file" != strings.ToLower(tokens[0]) {
-					color.Red("error: when using the '=' separator for value it needs to be file={filename}")
-					return
-				}
-
-				fileContent, err := os.ReadFile(tokens[1])
-				if err != nil {
-					color.Red("error reading file (%s): %v", tokens[1], err)
-					return
-				}
-
-				err = ks.Put(key, fileContent)
-				if err != nil {
-					color.Red("error writing file (%s): %v", tokens[1], err)
-					return
-				}
-
-				color.Green("added file (%s) into keystore", tokens[1])
-				return
+			if err := ks.Put(key, payload); err != nil {
+				return fmt.Errorf("error storing key '%s': %w", key, err)
 			}
 
-			err = ks.Put(key, []byte(value))
-			if err != nil {
-				color.Red("error writing file (%s): %v", value, err)
+			if hasFile {
+				fmt.Fprintln(cmd.OutOrStdout(), color.GreenString("added file (%s) under key '%s'", fromFile, key))
+			} else {
+				fmt.Fprintln(cmd.OutOrStdout(), color.GreenString("added key '%s' into keystore", key))
 			}
-
-			color.Green("added value into keystore")
-
+			return nil
 		},
 	}
 
-	// Add flags to the config command
-	addCmd.Flags().StringVar(&passkey, "pass", "", "keystore access password")
-	addCmd.Flags().StringVar(&filename, "file", "", "filename for the  keystore")
+	addCmd.Flags().StringVar(&passkey, "pass", "", "keystore access password (or set GOKS_PASS)")
+	addCmd.Flags().StringVar(&filename, "file", "", "filename for the keystore")
 	addCmd.Flags().StringVar(&key, "key", "", "the item's key")
 	addCmd.Flags().StringVar(&value, "value", "", "the item's value")
+	addCmd.Flags().StringVar(&fromFile, "from-file", "", "read the item's value from a file")
 
-	_ = addCmd.MarkFlagRequired("pass")
 	_ = addCmd.MarkFlagRequired("file")
 	_ = addCmd.MarkFlagRequired("key")
 

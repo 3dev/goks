@@ -2,7 +2,7 @@
 APP_NAME := goks
 SRC_DIR := ./cmd/
 BUILD_DIR := build
-GO_FILES := $(shell find ./cmd/ -name '*.go')
+GO_FILES := $(shell find . -name '*.go')
 VERSION := $(shell git describe --tags --always 2>/dev/null || echo "v0.1.0")
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
 
@@ -27,7 +27,7 @@ $(BUILD_DIR)/$(APP_NAME): $(GO_FILES)
 # Run the application
 .PHONY: run
 run:
-	go run .
+	go run ./cmd
 
 # Clean build files
 .PHONY: clean
@@ -37,7 +37,7 @@ clean:
 # Test the application
 .PHONY: test
 test:
-	go test ./...
+	go test -race ./...
 
 # Lint the code
 .PHONY: lint

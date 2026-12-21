@@ -2,22 +2,24 @@ package main
 
 import (
 	"fmt"
-	"github.com/spf13/cobra"
 	"strings"
+
+	"github.com/spf13/cobra"
 )
 
-var (
-	version string
-)
+var version string
 
 func buildVersionCommand(rootCmd *cobra.Command) {
-
-	var versionCmd = &cobra.Command{
+	versionCmd := &cobra.Command{
 		Use:   "version",
 		Short: "Show the version",
 		Long:  "Show the version",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Printf("goks version is '%s'\n", strings.TrimSpace(version))
+			v := strings.TrimSpace(version)
+			if v == "" {
+				v = "dev"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "goks version is '%s'\n", v)
 		},
 	}
 

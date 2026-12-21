@@ -1,53 +1,54 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
+
 	"github.com/3dev/goks"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
-	"os"
-	"path/filepath"
 )
 
 func buildCreateCommand(rootCmd *cobra.Command) {
-
 	var passkey string
 	var filename string
 	var overwrite bool
 
-	var createCmd = &cobra.Command{
+	createCmd := &cobra.Command{
 		Use:   "create",
 		Short: "creates a new go keystore file",
-		Long:  "crates a new go keystore file",
-		Run: func(cmd *cobra.Command, args []string) {
+		Long:  "creates a new go keystore file",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := normalizeFilename(filename)
 
-			ext := filepath.Ext(filename)
-
-			// If there's no extension, add ".gks"
-			if ext == "" {
-				filename += ".goks"
+			_, err := os.Stat(path)
+			if err == nil && !overwrite {
+				return fmt.Errorf("'%s' already exists, use --overwrite flag to overwrite the file", path)
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("unable to stat '%s': %w", path, err)
 			}
 
-			_, err := os.Stat(filename)
-			if !os.IsNotExist(err) && !overwrite {
-				color.Red("'%s' already exists, use --overwrite flag to overwrite the file\n", filename)
-				return
-			}
-
-			_, err = goks.New(filename, passkey)
+			resolvedPass, err := resolvePasskey(cmd, passkey)
 			if err != nil {
-				color.Red("error creating go keystore file (%s): %v", filename, err)
-				return
+				return err
 			}
 
-			color.Cyan("Created go keystore file '%s' successfully\n", filename)
+			ks, err := goks.New(path, resolvedPass)
+			if err != nil {
+				return fmt.Errorf("error creating go keystore file (%s): %w", path, err)
+			}
+			defer ks.Close()
+
+			fmt.Fprintln(cmd.OutOrStdout(), color.CyanString("Created go keystore file '%s' successfully", path))
+			return nil
 		},
 	}
 
-	// Add flags to the config command
-	createCmd.Flags().StringVar(&passkey, "pass", "", "keystore access password")
-	createCmd.Flags().StringVar(&filename, "file", "", "filename for the  keystore")
-	createCmd.Flags().BoolVar(&overwrite, "overwrite", false, "overwrite the keystore file")
-	_ = createCmd.MarkFlagRequired("pass")
+	createCmd.Flags().StringVar(&passkey, "pass", "", "keystore access password (or set GOKS_PASS)")
+	createCmd.Flags().StringVar(&filename, "file", "", "filename for the keystore")
+	createCmd.Flags().BoolVar(&overwrite, "overwrite", false, "overwrite the keystore file if it exists")
 	_ = createCmd.MarkFlagRequired("file")
 
 	rootCmd.AddCommand(createCmd)

@@ -1,80 +1,160 @@
+// Package crypt provides the authenticated encryption and key-derivation
+// primitives for the goks v2 file format (Argon2id + AES-256-GCM).
+//
+// Read-only decryption helpers for legacy v1 (AES-ECB) files are isolated in
+// legacy_v1.go and exist solely to support one-time migration.
 package crypt
 
 import (
-	"bytes"
 	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"errors"
 	"fmt"
+
+	"golang.org/x/crypto/argon2"
 )
 
-func PadAESKey(key []byte) ([]byte, error) {
-	sz := len(key)
-	if 16 == sz {
-		return key, nil
-	} else if sz > 16 {
-		return key[:16], nil
-	}
+const (
+	SaltSize    = 16
+	KeySize     = 32 // AES-256
+	NonceSize   = 12 // Standard GCM nonce
+	TagSize     = 16 // GCM auth tag
+	GCMOverhead = NonceSize + TagSize
 
-	// sz is < 16
-	v := key[0] - key[sz-1]
-	return append(key, bytes.Repeat([]byte{v}, 16-sz)...), nil
+	DefaultTime    uint32 = 3
+	DefaultMemory  uint32 = 64 * 1024 // 64 MiB (in KiB)
+	DefaultThreads uint8  = 4
+
+	MinKDFTime    uint32 = 1
+	MaxKDFTime    uint32 = 100 // Upper bound defends Open against CPU-exhaustion headers.
+	MinKDFMemory  uint32 = 8   // 8 KiB minimum required by Argon2id.
+	MaxKDFMemory  uint32 = 1024 * 1024 // 1 GiB cap defends Open against OOM-inducing headers.
+	MinKDFThreads uint8  = 1
+)
+
+var (
+	ErrEmptyPasskey     = errors.New("passkey cannot be empty")
+	ErrInvalidSaltSize  = errors.New("invalid salt size")
+	ErrInvalidKDFParams = errors.New("invalid KDF parameters")
+	ErrInvalidKeySize   = errors.New("invalid AES key size")
+	ErrCiphertextShort  = errors.New("ciphertext is too short")
+	ErrAuthFailed       = errors.New("authentication failed")
+)
+
+// KDFParams configures Argon2id key derivation. Memory is specified in KiB.
+type KDFParams struct {
+	Time    uint32
+	Memory  uint32
+	Threads uint8
 }
 
-func pkcs7Pad(data []byte, blockSize int) []byte {
-	padding := blockSize - len(data)%blockSize
-	padText := bytes.Repeat([]byte{byte(padding)}, padding)
-	return append(data, padText...)
+// DefaultKDFParams returns the recommended Argon2id parameters for new files.
+func DefaultKDFParams() KDFParams {
+	return KDFParams{
+		Time:    DefaultTime,
+		Memory:  DefaultMemory,
+		Threads: DefaultThreads,
+	}
 }
 
-// Remove PKCS#7 padding from plaintext
-func pkcs7Unpad(data []byte) ([]byte, error) {
-	length := len(data)
-	if length == 0 {
-		return nil, errors.New("invalid padding size")
+// ValidateKDFParams verifies that Argon2id parameters fall within safe bounds.
+func ValidateKDFParams(p KDFParams) error {
+	if p.Time < MinKDFTime || p.Time > MaxKDFTime {
+		return fmt.Errorf("%w: time %d out of range [%d, %d]", ErrInvalidKDFParams, p.Time, MinKDFTime, MaxKDFTime)
 	}
-	padding := int(data[length-1])
-	if padding > length {
-		return nil, errors.New("invalid padding")
+	if p.Memory < MinKDFMemory || p.Memory > MaxKDFMemory {
+		return fmt.Errorf("%w: memory %d out of range [%d, %d]", ErrInvalidKDFParams, p.Memory, MinKDFMemory, MaxKDFMemory)
 	}
-	return data[:length-padding], nil
+	if p.Threads < MinKDFThreads {
+		return fmt.Errorf("%w: threads %d must be >= %d", ErrInvalidKDFParams, p.Threads, MinKDFThreads)
+	}
+	return nil
 }
 
-func EncryptAESECB(key, plaintext []byte) ([]byte, error) {
+// GenerateSalt returns a cryptographically random 16-byte per-file salt.
+func GenerateSalt() ([SaltSize]byte, error) {
+	var salt [SaltSize]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return salt, fmt.Errorf("failed to generate salt: %w", err)
+	}
+	return salt, nil
+}
+
+// DeriveKey derives a 32-byte AES-256 key from passkey and salt using Argon2id.
+// It rejects empty passkeys, salts of incorrect length, and out-of-range params.
+func DeriveKey(passkey string, salt []byte, p KDFParams) ([]byte, error) {
+	if passkey == "" {
+		return nil, ErrEmptyPasskey
+	}
+	if len(salt) != SaltSize {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrInvalidSaltSize, len(salt), SaltSize)
+	}
+	if err := ValidateKDFParams(p); err != nil {
+		return nil, err
+	}
+	return argon2.IDKey([]byte(passkey), salt, p.Time, p.Memory, p.Threads, KeySize), nil
+}
+
+// EncryptAESGCM seals plaintext and authenticates aad under a 32-byte AES-256
+// key using a fresh random 12-byte nonce. The returned slice is laid out as:
+//
+//	nonce (12 B) || ciphertext (len(plaintext) B) || tag (16 B)
+func EncryptAESGCM(key, plaintext, aad []byte) ([]byte, error) {
+	if len(key) != KeySize {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrInvalidKeySize, len(key), KeySize)
+	}
+
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cipher: %w", err)
 	}
 
-	plaintext = pkcs7Pad(plaintext, block.BlockSize())
-
-	ciphertext := make([]byte, len(plaintext))
-	for i := 0; i < len(plaintext); i += block.BlockSize() {
-		block.Encrypt(ciphertext[i:i+block.BlockSize()], plaintext[i:i+block.BlockSize()])
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create GCM: %w", err)
 	}
 
-	return ciphertext, nil
+	nonce := make([]byte, NonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("failed to generate nonce: %w", err)
+	}
+
+	out := make([]byte, NonceSize, NonceSize+len(plaintext)+TagSize)
+	copy(out, nonce)
+	return gcm.Seal(out, nonce, plaintext, aad), nil
 }
 
-// Decrypt data using AES-ECB
-func DecryptAESECB(key []byte, ciphertext []byte) ([]byte, error) {
+// DecryptAESGCM verifies the GCM tag and aad before decrypting ciphertext laid
+// out as nonce(12) || ciphertext || tag(16). For empty plaintexts it returns a
+// non-nil empty slice.
+func DecryptAESGCM(key, ciphertext, aad []byte) ([]byte, error) {
+	if len(key) != KeySize {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrInvalidKeySize, len(key), KeySize)
+	}
+	if len(ciphertext) < GCMOverhead {
+		return nil, ErrCiphertextShort
+	}
+
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cipher: %w", err)
 	}
 
-	if len(ciphertext)%block.BlockSize() != 0 {
-		return nil, errors.New("file content may be corrupted")
-	}
-
-	plaintext := make([]byte, len(ciphertext))
-	for i := 0; i < len(ciphertext); i += block.BlockSize() {
-		block.Decrypt(plaintext[i:i+block.BlockSize()], ciphertext[i:i+block.BlockSize()])
-	}
-
-	plaintext, err = pkcs7Unpad(plaintext)
+	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, errors.New("padding error, file content may be corrupted")
+		return nil, fmt.Errorf("failed to create GCM: %w", err)
 	}
 
+	nonce := ciphertext[:NonceSize]
+	sealed := ciphertext[NonceSize:]
+
+	plaintext, err := gcm.Open(nil, nonce, sealed, aad)
+	if err != nil {
+		return nil, ErrAuthFailed
+	}
+	if plaintext == nil {
+		return []byte{}, nil
+	}
 	return plaintext, nil
 }

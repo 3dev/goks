@@ -1,148 +1,142 @@
+# goks
 
-A Keystore files system for Go
+A secure, single-file keystore library and command-line tool for Go.
 
+## Overview
 
-# Overview
+`goks` (Go keystore) stores up to **1,024** key-value entries in a single password-protected `.goks` file. Keys can be up to **32 bytes** long and values can be arbitrary binary or text data.
 
-goks (go keystore) is a simple keystore file library and command line tool.
+### v2 Security Design
 
-It is suitable for use in any situation where you would consider having a keystore
-that stores content securely using a password. The file is simple a key-value
-store with its content encrypted using AES and the provided password as the encryption key. 
-The present implementation can store up to 1024 key-value pair securely in the keystore file. 
-Each key can have a maximum length of 32 bytes and the value can be of any length.
+- **Key derivation**: Per-file 16-byte random salt with **Argon2id** (`time=3`, `memory=64 MiB`, `threads=4`, 32-byte key).
+- **Authenticated encryption**: **AES-256-GCM** with a fresh random 12-byte nonce per entry and per encrypted key name.
+- **Encrypted metadata**: Key names and header fields are protected (header prefix authenticates the verifier; TOC slot index, state, lengths, and offset are bound as AAD to each encrypted key name; each value is bound to its key name as AAD).
+- **File permissions**: New, compacted, and migrated keystore files are created with mode `0600`.
+- **Secure deletion**: `Delete` zeros the entry's encrypted data region on disk and clears its TOC entry. `Compact` rewrites active entries contiguously with fresh nonces and atomically replaces the file.
+- **Thread safety**: All `KeyStore` methods are safe for concurrent use.
+- **Auto file extension**: Both `New` and `Open` (and `MigrateV1`/`MigrateV1To`) append `.goks` when a filename has no extension.
 
+> **Upgrading from v1**: Legacy v1 (AES-ECB) files are not opened directly by `Open`. Use `goks.MigrateV1` / `goks.MigrateV1To` or `goks migrate` to upgrade them atomically to v2.
 
-## goks Features
+## Using goks as a Library
 
-* A simple secure key-value keystore
-* Up to 1024 key-values
-* Simple and fast access to content
-* It can be used to store application config securely (replacing tradition key-value config files which may contain sensitive data)
-* Auto file extension (.goks)
+### Install
 
+```sh
+go get github.com/3dev/goks
+```
 
-# Using goks
-
-goks is easy to use and easier to adopt.
-
-## Step 1: Install goks
-
-First use go get to install the latest version of the library.
-
-    $ go get github.com/3dev/goks
-
-Next include goks in your application.
 ```go
 import "github.com/3dev/goks"
 ```
 
-## Step 2: Use it like you would any other package
-
-Throughout your application use any function and method like you normally
-would.
+### Example
 
 ```go
-//Create keystore
-ks, err := goks.New("/tmp/appKeystore.goks","securepassword")
+// Create a new keystore
+ks, err := goks.New("/tmp/appKeystore", "securepassword")
 if err != nil {
 	panic(err)
 }
+defer ks.Close()
 
-//use ks by calling its methods
-keys,_ := ks.keys()
-
-//Opening an existing keystore
-ks, err := goks.Open("/tmp/appKeystore.goks", "securepassword")
-if err != nil {
+if err := ks.Put("myKey1", []byte("secret-value")); err != nil {
 	panic(err)
 }
 
-data, err := ks.get("myKey1")
+// Open an existing keystore
+ks, err = goks.Open("/tmp/appKeystore.goks", "securepassword")
+if err != nil {
+	panic(err)
+}
+defer ks.Close()
+
+keys := ks.Keys()
+data, err := ks.Get("myKey1")
+if err != nil {
+	panic(err)
+}
+_ = keys
+_ = data
 ```
 
-
-The above sample is self explanatory. A keystore is either created ```goks.New()``` or opened ```goks.Open()```
-and its content can be accessed, modified or added to using the functions listed below
-
-
-## List of available functions
+### Public API
 
 ```go
 func New(filename string, passkey string) (*KeyStore, error)
 func Open(filename string, passkey string) (*KeyStore, error)
+func MigrateV1(filename string, passkey string) error
+func MigrateV1To(srcFilename, dstFilename, passkey string) error
+
 func (ks *KeyStore) Close() error
 func (ks *KeyStore) Count() int
-func (ks *KeyStore) Put(key string, data []byte) error
-func (ks *KeyStore) Delete(key string) error
+func (ks *KeyStore) Keys() []string
+func (ks *KeyStore) Put(key string, plainData []byte) error
 func (ks *KeyStore) Get(key string) ([]byte, error)
-func (ks *KeyStore) KeyInfo(key string) (file.TableOfContent, error)
+func (ks *KeyStore) Delete(key string) error
+func (ks *KeyStore) KeyInfo(key string) (KeyInfo, error)
 func (ks *KeyStore) Compact() error
 ```
 
-## Command line tool
-There is a provided command line tool that aids in creating and viewing the keystore file's content.
-```commandline
-goks create --file sample1.goks --pass Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX
-```
-The above ```create``` command will create a new keystore file named ```sample1.goks``` protected with the password ```Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX```
+`KeyInfo` exposes `Key`, `DataLength`, `AllocatedLength`, and `Location`.
 
-```aiignore
-goks stats --file sample1.goks --pass Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX 
-```
-The above ```stats``` command will reveal the statistics of the file like below
-```aiignore
-go keystore file:	'sample1.goks'
-number of items:	 2
-first key:		 "systemData"
-```
-To get the stats of a specific key you add the ```--key key_1``` argument to the call like so
-```aiignore
-goks stats --file sample1.goks --pass Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX --key key_1 
-```
-And the output will be like
+## Command Line Tool
 
-```aiignore
-key info:
-  index available:	false
-  key name:		key_1
-  data length:		36 bytes 	[0.04 KB]
-  allocated space:	36 bytes 	[0.04 KB]
-  file position:	46084 bytes 	[45.00 KB]
-```
-```aiignore
-goks hex --file sample1.goks --pass Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX --key key_1
-```
-The above command will give a hexdump of the provided key like
-```aiignore
-key info:
-  index available:	false
-  key name:		key_1
-  data length:		112 bytes 	[0.11 KB]
-  allocated space:	112 bytes 	[0.11 KB]
-  file position:	46084 bytes 	[45.00 KB]
+### Passing the passkey
 
-data:
-00000000  44 41 54 41 5f 31 20 44  41 54 41 5f 31 20 44 41  |DATA_1 DATA_1 DA|
-00000010  54 41 5f 31 20 44 41 54  41 5f 31 20 44 41 54 41  |TA_1 DATA_1 DATA|
-00000020  5f 31 20 44 41 54 41 5f  31 20 44 41 54 41 5f 31  |_1 DATA_1 DATA_1|
-00000030  20 44 41 54 41 5f 31 20  44 41 54 41 5f 31 20 44  | DATA_1 DATA_1 D|
-00000040  41 54 41 5f 31 20 44 41  54 41 5f 31 20 44 41 54  |ATA_1 DATA_1 DAT|
-00000050  41 5f 31 20 44 41 54 41  5f 31 20 44 41 54 41 5f  |A_1 DATA_1 DATA_|
-00000060  31 20 44 41 54 41 5f 31  20 44 41 54 41 5f 31 20  |1 DATA_1 DATA_1 |
-```
-```aiignore
-goks add --file sample1.goks --pass Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX --key key_1 --value="this is the value of key_1"
-```
-The above command will add the content of ```--value``` into the keystore under key ```key_1```; in this example 
-```this is the value of key_1``` will be stored under ```key_1```
-```aiignore
-goks add --file sample1.goks --pass Z2l2ZW1lYWp3dGdvb2RzZWNyZXRrZX --key key_50 --value=file=server.crt
-```
-In the above example ```--value=file=server.crt``` will store the content of ```server.crt``` into the keystore
-under the key ```key_50```
+Commands resolve the passkey in this order:
+1. `--pass <passkey>` flag
+2. `GOKS_PASS` environment variable (recommended over `--pass` to avoid shell history / process list exposure)
+3. Interactive hidden prompt when stdin is a terminal
 
+### Commands
+
+```sh
+# Create a new keystore
+GOKS_PASS=mysecret goks create --file sample1.goks
+
+# Add a literal value (values containing '=' are supported)
+GOKS_PASS=mysecret goks add --file sample1.goks --key db_url --value "postgres://user:pass@host/db?sslmode=require"
+
+# Add file contents
+GOKS_PASS=mysecret goks add --file sample1.goks --key server_cert --from-file server.crt
+
+# List keys (sorted)
+GOKS_PASS=mysecret goks list --file sample1.goks
+
+# Retrieve a value (stdout or --out with mode 0600)
+GOKS_PASS=mysecret goks get --file sample1.goks --key db_url
+GOKS_PASS=mysecret goks get --file sample1.goks --key server_cert --out server.crt
+
+# Keystore or per-key stats
+GOKS_PASS=mysecret goks stats --file sample1.goks
+GOKS_PASS=mysecret goks stats --file sample1.goks --key db_url
+
+# Hexdump of a decrypted key's value
+GOKS_PASS=mysecret goks hex --file sample1.goks --key db_url
+
+# Delete a key
+GOKS_PASS=mysecret goks delete --file sample1.goks --key db_url
+
+# Compact the keystore file
+GOKS_PASS=mysecret goks compact --file sample1.goks
+
+# Migrate a legacy v1 keystore to v2 (in-place or to --out)
+GOKS_PASS=mysecret goks migrate --file old.goks
+GOKS_PASS=mysecret goks migrate --file old.goks --out new.goks
+
+# Show version
+goks version
+```
+
+## Development
+
+```sh
+make build   # Build build/goks
+make test    # Run go test -race ./...
+make run     # Run go run ./cmd
+```
 
 ## License
 
-goKeyStore is released under the MIT license.
+goks is released under the MIT license.
